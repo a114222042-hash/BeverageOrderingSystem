@@ -174,41 +174,87 @@ public class AcceptanceCheck {
 
     // ---------- US-3 查詢訂單 ----------
 
-    // AC-3.1：成功查詢全部訂單。依建立順序列出，O-02 先建立所以排在 O-01 前面，含已取消訂單。
+    // AC-3.1：先建 O-02，再建 O-01。取消後仍須按建立順序顯示兩筆訂單。
     private static void ac3_1() {
         OrderSystem system = new OrderSystem();
         system.addOrder("O-02", "李小華", "M-01", 2);
         system.addOrder("O-01", "王小明", "T-01", 1);
         system.cancelOrder("O-01");
-        String[] rows = system.queryAll().getMessage().split("\n");
-        check("AC-3.1", "查詢全部依建立順序、含已取消、格式正確",
-                rows.length == 2
-                        && rows[0].equals("O-02 | 李小華 | M-01 | 珍珠奶茶 | 2杯 | 60元/杯 | 120元 | 有效")
-                        && rows[1].equals("O-01 | 王小明 | T-01 | 紅茶 | 1杯 | 30元/杯 | 30元 | 已取消"));
+
+        String before = snapshot(system);
+        OrderResult result = system.queryAll();
+        String expected = "O-02 | 李小華 | M-01 | 珍珠奶茶 | 2杯 | 60元/杯 | 120元 | 有效"
+                + "\nO-01 | 王小明 | T-01 | 紅茶 | 1杯 | 30元/杯 | 30元 | 已取消";
+
+        check("AC-3.1", "依建立順序列出有效及已取消訂單，資料不變",
+                result.isSuccess()
+                        && result.getMessage().equals(expected)
+                        && system.getOrderCount() == 2
+                        && snapshot(system).equals(before));
     }
 
-    // AC-3.2：成功查詢指定訂單。查詢 O-01 → 只列這一筆，而且查詢不改變資料。
+    // AC-3.2：分別查第一筆與第二筆，確認程式有依照指定編號選取訂單。
     private static void ac3_2() {
         OrderSystem system = new OrderSystem();
         system.addOrder("O-01", "王小明", "T-01", 1);
         system.addOrder("O-02", "李小華", "M-01", 2);
         String before = snapshot(system);
-        OrderResult result = system.queryOrder("O-01");
-        check("AC-3.2", "指定查詢只列出該筆訂單、資料不變",
-                result.isSuccess()
-                        && result.getMessage().equals("O-01 | 王小明 | T-01 | 紅茶 | 1杯 | 30元/杯 | 30元 | 有效")
-                        && snapshot(system).equals(before));
+
+        OrderResult first = system.queryOrder("O-01");
+        boolean firstOK = first.isSuccess()
+                && first.getMessage().equals("O-01 | 王小明 | T-01 | 紅茶 | 1杯 | 30元/杯 | 30元 | 有效")
+                && snapshot(system).equals(before);
+
+        OrderResult second = system.queryOrder("O-02");
+        boolean secondOK = second.isSuccess()
+                && second.getMessage().equals("O-02 | 李小華 | M-01 | 珍珠奶茶 | 2杯 | 60元/杯 | 120元 | 有效")
+                && snapshot(system).equals(before);
+
+        check("AC-3.2", "分別查詢 O-01、O-02，每次只顯示指定訂單，資料不變",
+                firstOK && secondOK);
     }
 
-    // AC-3.3：拒絕查詢不存在的訂單。查詢 XX-99 → 拒絕「查無訂單 XX-99」，資料不變。
+    // AC-3.3：檢查查無訂單、依姓名查詢、顧客無訂單及空白姓名。
     private static void ac3_3() {
         OrderSystem system = new OrderSystem();
         system.addOrder("O-01", "王小明", "T-01", 1);
+        system.addOrder("O-02", "李小華", "M-01", 2);
+        system.addOrder("O-03", "王小明", "T-02", 2);
+        system.cancelOrder("O-01");
         String before = snapshot(system);
-        OrderResult result = system.queryOrder("XX-99");
-        check("AC-3.3", "查詢不存在的訂單時拒絕、資料不變",
-                !result.isSuccess()
-                        && result.getMessage().equals("拒絕：查無訂單 XX-99")
-                        && snapshot(system).equals(before));
+
+        // 查不到指定編號時應拒絕。
+        OrderResult missing = system.queryOrder("XX-99");
+        boolean missingOK = !missing.isSuccess()
+                && missing.getMessage().equals("拒絕：查無訂單 XX-99")
+                && snapshot(system).equals(before);
+
+        // 王小明有兩筆訂單。必須保留已取消的 O-01，且不能混入李小華的 O-02。
+        OrderResult wang = system.queryByCustomer("王小明");
+        String expected = "O-01 | 王小明 | T-01 | 紅茶 | 1杯 | 30元/杯 | 30元 | 已取消"
+                + "\nO-03 | 王小明 | T-02 | 綠茶 | 2杯 | 30元/杯 | 60元 | 有效";
+        boolean wangOK = wang.isSuccess()
+                && wang.getMessage().equals(expected)
+                && snapshot(system).equals(before);
+
+        // 姓名有效但沒有訂單，查詢仍然成功。
+        OrderResult chen = system.queryByCustomer("陳小美");
+        boolean chenOK = chen.isSuccess()
+                && chen.getMessage().equals("陳小美 目前沒有訂單紀錄")
+                && snapshot(system).equals(before);
+
+        // 空字串和只有空格的姓名都應拒絕。
+        OrderResult empty = system.queryByCustomer("");
+        boolean emptyOK = !empty.isSuccess()
+                && empty.getMessage().equals("拒絕：顧客姓名不可空白")
+                && snapshot(system).equals(before);
+
+        OrderResult spaces = system.queryByCustomer("   ");
+        boolean spacesOK = !spaces.isSuccess()
+                && spaces.getMessage().equals("拒絕：顧客姓名不可空白")
+                && snapshot(system).equals(before);
+
+        check("AC-3.3", "查無編號、姓名篩選、無訂單及空白姓名，資料不變",
+                system.getOrderCount() == 3 && missingOK && wangOK && chenOK && emptyOK && spacesOK);
     }
 }
